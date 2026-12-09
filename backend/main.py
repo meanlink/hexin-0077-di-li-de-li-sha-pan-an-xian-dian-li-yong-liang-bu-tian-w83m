@@ -1,11 +1,13 @@
 from contextlib import asynccontextmanager
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from core import audit, auth_routes, errors, jobs, runtime_routes
 from core.bootstrap import migrate
 from core.config import PROJECT_ID, SEED_DEMO
+from core.idempotency import ReplayedRequest
 from core.request_context import RequestContextMiddleware
 from domain.routes import router
 from scripts.seed_demo import demo
@@ -23,9 +25,19 @@ async def lifespan(_app):
 
 
 app = FastAPI(
-    title="罩卷 · 彩灯纸罩收卷半径分配", version="1.0.0", lifespan=lifespan,
+    title="堤粒 · 地理沙盘岸线垫粒用量与补填", version="1.0.0", lifespan=lifespan,
     docs_url=None, redoc_url=None,
 )
+
+
+@app.exception_handler(ReplayedRequest)
+async def _replay(_request: Request, exc: ReplayedRequest):
+    return JSONResponse(
+        status_code=exc.status_code, content=exc.body,
+        headers={"X-Idempotent-Replay": "true"},
+    )
+
+
 app.add_middleware(audit.AuditMiddleware)
 app.add_middleware(RequestContextMiddleware)
 errors.install(app)

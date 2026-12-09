@@ -34,3 +34,30 @@ POST /auth/login 返回 Bearer 凭证。角色见 core/access.py 和迁移 001�
 ## 模型
 
 使用带对数链接的 Gamma 广义线性回归，以缩放的断面宽度、平均槽深和两列粒档指示变量训练 75 条合成正值样本，正则系数 0.01。输出向上取整为克数，保留三个粒档的预测与输入训练摘要。发料、退库和对照余量以台账与实物批次分别约束。
+
+### 退料校准
+
+补填完成后的净耗（实发减退回）在管理员见证后进入同断面、同粒档的校准样本。后续轮次预测时取最近 20 笔已见证净耗：
+
+- 不足 3 笔时维持 Gamma GLM 原始预测，`calibration=glm_only`；
+- 达到 3 笔后，以净耗中位值为中心，把目标粒档和三个粒档备选全部约束在中位值 ±8% 的整数克窗口内（上界向下取整、下界向上取整，保证整克实际偏差不超过 8%）。原始预测落在窗口内记 `history_median`，越界被拉回记 `history_band`。
+- `fill_projections` 落库 `history_sample_count`、`history_median_g`、`baseline_g`（校准前 GLM 值）与所用窗口，便于事后审计"预报与净耗中位值相差不超过 8%"。
+
+模型按训练库摘要（`training_digest`）在进程内缓存拟合结果：训练样本不变时，连续预测只做一次 sklearn 拟合，后续为毫秒级矩阵预测。`scripts/benchmark_predictions.py` 构造 20 笔见证历史后连续预测 800 次，验收 p95 低于 700 ms 且全部目标落在 ±8% 带内。
+
+### 幂等发料与退料
+
+`POST /rounds/{ref}/issue` 与 `POST /rounds/{ref}/finish` 接受 `Idempotency-Key` 请求头（8–80 字符，按账号隔离）。占位与库存动作在同一数据库事务内完成：
+
+- 网络中断后用同一把钥匙重试，返回首次结果并带 `X-Idempotent-Replay: true` 响应头，不重复扣库存、不重复登记退回，仍只留一笔净耗；
+- 业务校验失败或进程崩溃时占位随事务回滚，钥匙可重新使用；
+- 不带钥匙的请求保持原有行为，重复提交由台账主键拒绝（409），同样不会产生第二笔账。
+
+## 测试与基准
+
+```sh
+# 需要一个可访问的 PostgreSQL；连接由 DATABASE_URL 指定
+python -m pytest tests/ -q
+DATABASE_URL=... python -m scripts.benchmark_predictions
+```
+
